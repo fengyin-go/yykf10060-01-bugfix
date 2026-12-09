@@ -100,7 +100,7 @@ async function idbGetAll(storeName: string): Promise<unknown[]> {
 // ── localStorage 回退 ──
 const STORAGE_KEY = 'specimen-collect:entries'
 
-function readStorage(): Record<string, EntryRow[]> {
+export function readStorage(): Record<string, EntryRow[]> {
   const fallback = clone(SEED_ROWS)
   if (typeof window === 'undefined' || !window.localStorage) return fallback
   const raw = window.localStorage.getItem(STORAGE_KEY)
@@ -159,6 +159,18 @@ export function allRowsSync(): Record<string, EntryRow[]> {
   return readStorage()
 }
 
+/** 读取其它标签页刚写入的记录：纳入类操作在跨标签页锁内先对齐一次。 */
+export function refreshFromStorage(): Record<string, EntryRow[]> {
+  cache = readStorage()
+  return cache
+}
+
+/** 锁内重新从当前落盘数据读取一个模块，避免缓存里看不到别的标签页刚写的记录。 */
+export async function reloadRows(key: string): Promise<EntryRow[]> {
+  refreshFromStorage()
+  return (cache as Record<string, EntryRow[]>)[key] ?? []
+}
+
 export async function listRows(key: string): Promise<EntryRow[]> {
   const all = await ensureCache()
   return all[key] ?? []
@@ -171,6 +183,12 @@ export async function saveRows(key: string, rows: EntryRow[]): Promise<void> {
   await persistCache()
 }
 
+/** 整份落盘（用于跨标签页读改写后的合并写入），避免内存缓存覆盖别的页面的新数据。 */
+export async function saveAllRows(all: Record<string, EntryRow[]>): Promise<void> {
+  cache = all
+  await persistCache()
+}
+
 export async function resetRows(key: string): Promise<EntryRow[]> {
   const rows = clone(SEED_ROWS[key] ?? [])
   await saveRows(key, rows)
@@ -179,6 +197,11 @@ export async function resetRows(key: string): Promise<EntryRow[]> {
 
 export function storageKey(): string {
   return STORAGE_KEY
+}
+
+export function writeStorage(all: Record<string, EntryRow[]>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(all))
 }
 
 // ── 离线队列管理 ──

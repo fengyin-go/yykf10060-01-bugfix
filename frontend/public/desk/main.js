@@ -115,7 +115,25 @@ action($("export"), "click", async () => {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 });
 refresh().catch((e) => notify(e.message, true));
-if ("serviceWorker" in navigator)
+
+// 把本页所属的发布版本告知 service worker，离线时按整份发布版本取资源。
+// 开发环境没有 app-release 标记，不注册（生产发布由根路径 /sw.js 统一接管）。
+const releaseMeta = document.querySelector('meta[name="app-release"]');
+let releaseVersion = (releaseMeta && releaseMeta.content) || '';
+if (releaseVersion && "serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "APP_RELEASE")
+      releaseVersion = event.data.version || releaseVersion;
+  });
   navigator.serviceWorker
-    .register("./sw.js")
+    .register("/sw.js", { scope: "/" })
+    .then((registration) => {
+      const announce = (worker) => {
+        if (!worker || !worker.state) return;
+        worker.postMessage({ type: "CLIENT_VERSION", version: releaseVersion });
+      };
+      announce(registration.active || registration.waiting || registration.installing);
+      navigator.serviceWorker.ready.then((ready) => announce(ready.active));
+    })
     .catch(() => notify("离线启动未就绪，请联网重开一次", true));
+}

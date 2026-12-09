@@ -86,6 +86,24 @@
       </form>
     </div>
 
+    <div v-if="meta.key === 'site'" class="local-log-panel" data-testid="local-log-panel">
+      <div class="controls">
+        <h3>本机日志核对</h3>
+        <small>来自现场观察入口，确认后纳入采集点位</small>
+      </div>
+      <div v-if="localLogs.length">
+        <article v-for="log in localLogs" :key="log.id" class="local-log-item" :data-testid="`local-log-${log.id}`">
+          <strong>{{ log.site }}</strong>
+          <p>{{ log.note }}</p>
+          <small>{{ new Date(log.created).toLocaleString() }}</small>
+          <button class="btn primary" type="button" :data-testid="`include-${log.id}`" @click="includeLog(log)">
+            纳入采集点位
+          </button>
+        </article>
+      </div>
+      <p v-else class="empty-state">本机日志都已纳入采集点位</p>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -94,16 +112,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import {
   createEntry,
   downloadEntries,
+  includeLocalObservation,
   listEntries,
   moduleMeta,
+  pendingLocalObservations,
   runAction as applyAction,
 } from '@/api/local-service'
-import type { EntryRow } from '@/data/types'
+import { reloadRows } from '@/data/local-store'
+import type { EntryRow, LocalObservationRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -123,6 +144,7 @@ const stats = computed(() => [
     value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
   },
 ])
+const localLogs = ref<LocalObservationRow[]>([])
 const statusSummary = computed(() =>
   meta.statuses.map((status) => ({
     status,
@@ -148,6 +170,27 @@ function openCreate() {
   createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
+}
+
+async function reloadLocalLogs() {
+  if (meta.key !== 'site') return
+  try {
+    localLogs.value = await pendingLocalObservations()
+  } catch {
+    localLogs.value = []
+  }
+}
+
+async function includeLog(log: LocalObservationRow) {
+  errorMessage.value = ''
+  try {
+    const result = await includeLocalObservation(log.id)
+    if (!result.ok) throw new Error(result.message)
+    await reload()
+    await reloadLocalLogs()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '纳入失败'
+  }
 }
 
 async function submitCreate() {
@@ -181,6 +224,8 @@ async function reload() {
   const current = ++requestNumber
   errorMessage.value = ''
   try {
+    // 先对齐本机落盘数据，另一个标签页刚登记的记录也能查到。
+    await reloadRows(meta.key)
     const payload = await listEntries(meta.key, filters.value)
     if (current !== requestNumber) return
     rows.value = payload.items
@@ -190,5 +235,18 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  await reloadLocalLogs()
+  // 另一页写入数据后切回本页时重新读取，避免看到过期的列表。
+  window.addEventListener('specimen-collect:refresh', handleRefresh)
+})
+
+function handleRefresh(event: Event) {
+  if ((event as CustomEvent<string>).detail !== meta.key) return
+  void reload()
+  void reloadLocalLogs()
+}
+
+onBeforeUnmount(() => window.removeEventListener('specimen-collect:refresh', handleRefresh))
 </script>

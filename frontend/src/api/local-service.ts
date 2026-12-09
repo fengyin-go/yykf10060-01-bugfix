@@ -1,6 +1,7 @@
 import { MODULE_BY_KEY } from '@/data/modules'
-import { allRows, listRows, resetRows, saveRows, enqueueOffline, allRowsSync } from '@/data/local-store'
-import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
+import { allRows, listRows, resetRows, saveAllRows, saveRows, enqueueOffline, allRowsSync, readStorage, writeStorage } from '@/data/local-store'
+import { getLocalObservation, listLocalObservations, markObservationIncluded, withObservationLock } from '@/data/notebook'
+import type { ActionResult, EntryRow, LocalObservationRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
 import { domainFor } from '@/domain'
 
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -268,4 +269,55 @@ export function csvCell(key: string): string {
     lines.push(header.map(f => `"${String(row[f] ?? '').replace(/"/g, '""')}"`).join(','))
   }
   return '\uFEFF' + lines.join('\n')
+}
+// === 现场观察（本机日志）纳入采集点位 ===
+
+/** 把一条本机观察转成采集点位待核对记录；同一观察件在跨标签页上只会落一条。 */
+export async function includeLocalObservation(observationId: string): Promise<ActionResult> {
+  // 跨标签页先按锁串行；锁内再复核一次本机落盘记录，两个页面同时点也只落一件。
+  return withObservationLock(observationId, async () => {
+    const observation = await getLocalObservation(observationId)
+    if (!observation) return { ok: false, message: '本机日志不存在' }
+
+    const stored = readStorage()
+    const siteRows = stored['site'] ?? []
+    const already = siteRows.some(row => String(row['本机日志'] ?? '') === observation.id)
+    if (already) return { ok: false, message: '该观察已纳入采集点位' }
+
+    const meta = moduleMeta('site')
+    const id = Math.max(0, ...siteRows.map(r => Number(r.id) || 0)) + 1
+    const label = `SITE-${String(id).padStart(4, '0')}`
+    const point = observation.point
+    const entry: EntryRow = {
+      id,
+      点位编号: label,
+      地名: observation.site,
+      经纬度: point ? `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}` : '',
+      海拔米: '',
+      登记编号: label,
+      负责人: '',
+      生效版本: '本机日志',
+      附注: observation.note,
+      本机日志: observation.id,
+      status: meta.statuses[1],
+      pending: true,
+      abnormal: false,
+    }
+
+    const next = { ...stored, site: [...siteRows, entry] }
+    // 先真实写盘，再更新本页内存；别的标签页在拿到锁后读到的就是新记录。
+    writeStorage(next)
+    await saveAllRows(next)
+    await markObservationIncluded(observation.id, label)
+    return { ok: true, message: `${meta.entity}已纳入本机日志`, id, label }
+  })
+}
+
+/** 现场观察里还没有纳入采集点位的本机日志。 */
+export async function pendingLocalObservations(): Promise<LocalObservationRow[]> {
+  const all = await allRows()
+  const siteRows = all['site'] ?? []
+  const included = new Set(siteRows.map(row => String(row['本机日志'] ?? '')).filter(Boolean))
+  const observations = await listLocalObservations()
+  return observations.filter(item => !included.has(item.id))
 }

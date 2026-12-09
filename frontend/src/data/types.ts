@@ -8,6 +8,16 @@ export type EntryRow = {
   [field: string]: string | number | boolean
 }
 
+/** 从现场观察入口（/desk/）读出的本机日志 */
+export type LocalObservationRow = {
+  id: string
+  site: string
+  note: string
+  created: string
+  point: { lat: number; lon: number; accuracy: number } | null
+  included?: string
+}
+
 export type ModuleMeta = {
   key: string
   name: string
@@ -31,6 +41,8 @@ export type PageResult = {
 export type ActionResult = {
   ok: boolean
   message: string
+  id?: number
+  label?: string
 }
 
 export type OverviewResult = {

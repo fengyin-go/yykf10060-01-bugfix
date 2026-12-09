@@ -1,35 +1,38 @@
-// ── Service Worker 注册 ──
+// ── Service Worker 注册与发布版本协作 ──
 let swRegistration: ServiceWorkerRegistration | null = null
+let releaseVersion = ''
+
+function readReleaseVersion(): string {
+  const meta = document.querySelector('meta[name="app-release"]')
+  return meta?.getAttribute('content') ?? ''
+}
+
+/** 告知 service worker 本页面加载的是哪一份发布版本，离线时按同一份取资源。 */
+function announce(worker: ServiceWorker | null) {
+  if (!worker || !releaseVersion) return
+  worker.postMessage({ type: 'CLIENT_VERSION', version: releaseVersion })
+}
 
 export async function registerSW(): Promise<boolean> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
-    console.warn('Service Worker 不受当前浏览器支持')
+    return false
+  }
+  releaseVersion = readReleaseVersion()
+  if (!releaseVersion) {
+    // 开发环境没有发布标记，不注册 service worker
     return false
   }
 
   try {
-    swRegistration = await navigator.serviceWorker.register('/desk/sw.js', {
-      scope: '/',
+    swRegistration = await navigator.serviceWorker.register('/sw.js', { scope: '/' })
+    console.log('Service Worker 已注册:', swRegistration.scope, releaseVersion)
+    // 立即告知本页所属版本；等 ready 后再告知一次，覆盖首次安装尚未激活的情况。
+    announce(swRegistration.active || swRegistration.waiting || swRegistration.installing)
+    navigator.serviceWorker.ready.then((ready) => {
+      announce(ready.active)
+      // 重新注册后可能已有更新版本接管，页面仍需固定在自己加载的那份发布。
+      setTimeout(() => announce(ready.active), 500)
     })
-    console.log('Service Worker 已注册:', swRegistration.scope)
-
-    // 监听更新
-    swRegistration.addEventListener('updatefound', () => {
-      const newWorker = swRegistration?.installing
-      if (!newWorker) return
-      newWorker.addEventListener('statechange', () => {
-        if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-          console.log('新版本已就绪，刷新后生效')
-          // 可以在这里提示用户刷新
-        }
-      })
-    })
-
-    // 定期检查更新
-    setInterval(() => {
-      void swRegistration?.update()
-    }, 60 * 60 * 1000) // 每小时
-
     return true
   } catch (err) {
     console.error('Service Worker 注册失败:', err)
@@ -56,41 +59,16 @@ export function getSWRegistration(): ServiceWorkerRegistration | null {
 }
 
 // ── 缓存管理 ──
-export async function precacheUrls(urls: string[]): Promise<void> {
-  if (!('caches' in window)) return
-  try {
-    const cache = await caches.open('specimen-collect-v1')
-    for (const url of urls) {
-      try {
-        await cache.add(url)
-      } catch {
-        console.warn('预缓存失败:', url)
-      }
-    }
-    console.log(`预缓存完成: ${urls.length} 个资源`)
-  } catch (err) {
-    console.error('预缓存失败:', err)
-  }
-}
-
-export async function getCachedResponse(url: string): Promise<Response | null> {
-  if (!('caches' in window)) return null
-  try {
-    const cache = await caches.open('specimen-collect-v1')
-    const response = await cache.match(url)
-    return response ?? null
-  } catch {
-    return null
-  }
-}
-
 export async function clearAllCaches(): Promise<void> {
-  if (!('caches' in window)) return
-  try {
-    const keys = await caches.keys()
-    await Promise.all(keys.map(key => caches.delete(key)))
-    console.log('所有缓存已清理')
-  } catch (err) {
-    console.error('清理缓存失败:', err)
+  if (!('serviceWorker' in navigator)) return
+  const registration = await navigator.serviceWorker.getRegistration()
+  const worker = registration?.active
+  if (worker) {
+    worker.postMessage('CLEAR_CACHES')
+    return
   }
+  if (!('caches' in window)) return
+  const keys = await caches.keys()
+  await Promise.all(keys.map((key) => caches.delete(key)))
+  console.log('所有缓存已清理')
 }
